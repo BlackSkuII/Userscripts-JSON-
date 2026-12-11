@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Comix+
+// @name         Comix+++
 // @namespace    https://github.com/BlackSkuII
-// @version      7.0
-// @description  AMOLED purple theme, rounded zoom controls, History button, top pagination with first/last/ellipses, card meta reorder, chapter progress colors, reader keyboard shortcuts, content preferences, and an ad/popup/redirect blocker — for comix.li / comix.st / comix.ws
+// @version      7.8
+// @description  AMOLED purple theme, rounded zoom controls, History button, 5×6 bookmarks grid, chapter progress colors, reader keyboard shortcuts, arrow-key page navigation with smart npager fallback (all pages, SPA-safe), content preferences, ad/popup/redirect blocker, side-column cleanup (no Top Uploaders/Latest Posts/Reviews/Comments; PWA promo kept), and Recommendations above Featured in collections on title pages — for comix.li / comix.st / comix.ws
 // @author       BlackSkull
 // @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
 // @grant        none
@@ -14,7 +14,15 @@
 
 (function () {
   'use strict';
-
+    const FEATURES = {
+        css: true,
+        historyButton: true,
+        cardReorder: true,
+        chapterKeys: true,
+        bookmarkNav: true,
+        progressColors: true,
+        contentPrefs: true, // CONTENT FILTER=Pornographic + block Boy Love & Tragedy
+    };
   /* ------------------------------------------------------------------ *
    *  Config
    * ------------------------------------------------------------------ */
@@ -30,13 +38,15 @@
     },
     blockedGenres: [8, 29],                // 8 = Boy Love, 29 = Tragedy
     contentRatings: ['safe', 'suggestive', 'erotica', 'pornographic'],
-    pagerSpread: 4,                        // pages shown before/after current
     historyIcon: '𖤘',                      // U+16918 BAMUM LETTER PHASE-D NDON
     historyHref: '/user?tab=titles&page=1',
     sessionKey: 'cxplus.prefsApplied',
   };
 
-  const isReader = () => /^\/title\/[^/]+\/chapter\//.test(location.pathname);
+  // Real chapter URLs look like /title/<slug>/<id>-chapter-<n> (e.g.
+  // /title/5zdzz-.../8352136-chapter-42.1?cm_id=…) — there is no /chapter/
+  // path segment. Title pages are only two segments deep, so they never match.
+  const isReader = () => /^\/title\/[^/]+\/\d+-chapter-/.test(location.pathname);
 
   /* ------------------------------------------------------------------ *
    *  1. Custom CSS — AMOLED purple dark mode + layout tweaks
@@ -120,24 +130,12 @@
 .cxplus-history:hover { background: var(--surface-2); color: var(--accent); }
 @media (max-width: 760px) { .cxplus-history { width: 30px; height: 30px; font-size: 17px; } }
 
-/* --- Top pagination (mirrors npager look, adds ellipses) --- */
-.cxplus-pager {
-  display: flex; justify-content: center; align-items: center;
-  gap: 6px; margin: 4px 0 20px; flex-wrap: wrap;
+/* --- Bookmarks grid: exactly 5 columns × 6 rows (server sends 30 titles/page,
+   compact cards at minmax(150px,1fr) would drift 2–7 wide on large screens) --- */
+.ugrid { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
+@media (max-width: 760px) {
+  .ugrid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
-.cxplus-pager__btn {
-  min-width: 32px; height: 32px; padding: 0 10px;
-  border-radius: var(--radius); border: 0; cursor: pointer;
-  background: var(--surface); color: var(--text);
-  font-size: var(--text-sm); font-weight: 500;
-  display: inline-flex; align-items: center; justify-content: center;
-  transition: background .15s, color .15s;
-}
-.cxplus-pager__btn:hover:not(:disabled):not(.is-active) { background: var(--surface-2); color: var(--text-emphasis); }
-.cxplus-pager__btn:disabled { opacity: .35; cursor: default; color: var(--text-3); }
-.cxplus-pager__btn.is-active { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
-.cxplus-pager__gap { color: var(--text-3); min-width: 14px; text-align: center; user-select: none; }
-.cxplus-pager__nav svg { display: block; }
 
 /* --- Chapter progress colors (span-level fallback; JS adds data attr) --- */
 .card__ch[data-cxplus="none"]    { color: ${CFG.progress.none}    !important; }
@@ -159,13 +157,6 @@ img[src*="gotaku-banner"] {
   height: 0 !important;
 }
 
-/* PWA / Discord promo panels */
-.pwa-banner,
-.pwa-banner-group,
-aside.panel .pwa-banner-group {
-  display: none !important;
-}
-
 /* Cloudflare analytics beacon + its 1x1 hidden iframe */
 iframe[src*="cloudflareinsights.com"],
 script[src*="cloudflareinsights.com"],
@@ -179,6 +170,28 @@ iframe[width="1"][height="1"][src*="cloudflare"],
 [id^="google_ads"], [id^="div-gpt-ad"],
 [class*="ad-slot"], [id*="ad-banner"] {
   display: none !important;
+}
+
+/* ------------------------------------------------------------------ *
+ *  9. Side column cleanup — drop Top 10 Uploaders / Latest Posts /
+ *     Latest Reviews / Latest Comments; keep PWA/popular-manga panel.
+ *     :has() suppresses whole asides before React mounts (no flash).
+ *     PWA promo is intentionally visible; the fallback whitelist keeps
+ *     it (and the popular list) exempt from the bare-ul.comments rule.
+ * ------------------------------------------------------------------ */
+.side-col aside:has(.top-uploaders),
+.side-col aside:has(.latest-posts),
+.side-col aside:has(.latest-reviews) {
+  display: none !important;
+}
+/* Latest Comments panel (bare ul.comments): hide any side-col aside that
+ * is neither the PWA promo group nor the popular list. The JS pass below
+ * removes them outright; this rule is the no-flash fallback (browsers
+ * without :has() simply keep panels until the JS pass — still removed). */
+@supports selector(:has(*)) {
+  .side-col aside:not(:has(ol.side-list, .pwa-banner-group)) {
+    display: none !important;
+  }
 }
 `;
 
@@ -209,142 +222,6 @@ iframe[width="1"][height="1"][src*="cloudflare"],
     } else {
       right.appendChild(a);
     }
-  }
-
-  /* ------------------------------------------------------------------ *
-   *  3. Top pagination for the Titles/Bookmarks page
-   * ------------------------------------------------------------------ */
-
-  // Build page-number list: first, last, ±spread around current, with gaps.
-  function pageList(current, total, spread) {
-    const pages = new Set([1, total, current]);
-    for (let p = current - spread; p <= current + spread; p++) {
-      if (p >= 1 && p <= total) pages.add(p);
-    }
-    const sorted = [...pages].sort((a, b) => a - b);
-    const out = [];                                   // number | 'gap'
-    let prev = 0;
-    for (const p of sorted) {
-      if (p - prev > 1) out.push('gap');
-      out.push(p);
-      prev = p;
-    }
-    return out;
-  }
-
-  /* Real page counts are recovered by sniffing the site's own API responses
-   * (fetch wrapper below): {items: [...], meta: {page, lastPage, ...}}. */
-  const pagerState = { total: 0 };
-
-  function installFetchSniffer() {
-    const origFetch = window.fetch;
-    if (typeof origFetch !== 'function' || origFetch.__cxplus) return;
-    const wrapped = function (input, init) {
-      const p = origFetch.apply(this, arguments);
-      try {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        if (/following-feed|\/me\/following/.test(url)) {
-          p.then(res => {
-            if (!res.ok) return;
-            const clone = res.clone();
-            clone.json().then(body => {
-              const meta = body && body.meta;
-              if (meta && Number.isFinite(Number(meta.lastPage))) {
-                const t = Number(meta.lastPage);
-                if (t > 0 && t !== pagerState.total) {
-                  pagerState.total = t;
-                  buildTopPager();                     // re-render with the true total
-                }
-              }
-            }).catch(() => {});
-          }).catch(() => {});
-        }
-      } catch { /* never break the site's requests */ }
-      return p;
-    };
-    wrapped.__cxplus = true;
-    window.fetch = wrapped;
-  }
-
-  function buildTopPager() {
-    // only on the Titles tab of the user page
-    const params = new URLSearchParams(location.search);
-    const tab = params.get('tab');
-    if (tab !== 'titles') return;
-
-    const container = document.querySelector('.gpage__pager');
-    if (!container) return;                           // single page (no pager at all)
-
-    const bottom = container.querySelector('.npager');
-    let current = Number(params.get('page')) || 1;
-    let total = pagerState.total;
-
-    if (bottom) {
-      const active = bottom.querySelector('.npager__num.is-active');
-      if (active) current = Number(active.textContent) || current;
-      if (!total) {
-        // npager shows a sliding 9-slot window; best DOM-only estimate is the
-        // largest visible number. The sniffer replaces it with the true count
-        // as soon as the API response for this page arrives.
-        const nums = [...bottom.querySelectorAll('.npager__num')].map(n => Number(n.textContent));
-        const navBtns = [...bottom.querySelectorAll('.npager__nav')];
-        const nextBtn = navBtns.find(b => (b.getAttribute('aria-label') || '').includes('Next'));
-        const lastBtn = navBtns[navBtns.length - 1];
-        total = nums.length ? Math.max(...nums) : current;
-        if (nextBtn && nextBtn.disabled && lastBtn && lastBtn.disabled) {
-          total = Math.max(total, current);            // final window: max visible IS the total
-        }
-      }
-    }
-    if (!total || total < current) total = current;
-    if (total <= 1) return;
-    let host = document.querySelector('.cxplus-pager');
-    if (host) host.remove();
-    host = document.createElement('nav');
-    host.className = 'cxplus-pager';
-    host.setAttribute('aria-label', 'Pagination (top)');
-
-    const mkBtn = (html, page, label, extra) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'cxplus-pager__btn' + (extra || '');
-      b.innerHTML = html;
-      if (label) b.setAttribute('aria-label', label);
-      if (page == null) { b.disabled = true; return b; }
-      b.addEventListener('click', () => {
-        const u = new URL(location.href);
-        u.searchParams.set('tab', 'titles');
-        u.searchParams.set('page', String(page));
-        location.href = u.pathname + u.search;        // real navigation, like a hyperlink
-      });
-      return b;
-    };
-
-    const chevL  = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
-    const chevR  = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
-    const chevLL = chevL + chevL, chevRR = chevR + chevR;
-
-    host.appendChild(mkBtn(chevL, current > 1 ? current - 1 : null, 'Previous page'));
-    host.appendChild(mkBtn(chevLL, current > 1 ? 1 : null, 'First page'));
-
-    for (const item of pageList(current, total, CFG.pagerSpread)) {
-      if (item === 'gap') {
-        const g = document.createElement('span');
-        g.className = 'cxplus-pager__gap';
-        g.textContent = '…';
-        host.appendChild(g);
-      } else {
-        host.appendChild(mkBtn(String(item), item, 'Page ' + item,
-                               item === current ? ' is-active' : ''));
-      }
-    }
-
-    host.appendChild(mkBtn(chevRR, current < total ? total : null, 'Last page'));
-    host.appendChild(mkBtn(chevR, current < total ? current + 1 : null, 'Next page'));
-
-    const anchor = container.closest('.user-content') || container.parentElement;
-    const grid = anchor && (anchor.querySelector('.list-grid--cards') || anchor.querySelector('.list-grid'));
-    (grid || container).parentElement.insertBefore(host, (grid || container));
   }
 
   /* ------------------------------------------------------------------ *
@@ -392,46 +269,84 @@ iframe[width="1"][height="1"][src*="cloudflare"],
         || el.isContentEditable === true;
   }
 
-  function clickReaderBtn(aria) {
-    const btn = document.querySelector(`.rpage-floatctl__btn[aria-label="${aria}"], .rpage-chap-ending__nav-btn[title="${aria}"]`)
-      || document.querySelector(`button[aria-label="${aria}"]`);
-    if (btn && !btn.disabled) { btn.click(); return true; }
-    return false;
-  }
-
-  function clickZoomBtn(aria) {
-    const btn = document.querySelector(`.rpage-zoom__btn[aria-label="${aria}"]`);
+  /* ------------------------------------------------------------------ *
+   *  6. Chapter keyboard shortcuts — one document-level listener.
+   *
+   *  Ground truth from the site's read bundle (tpro2m-BcFFmonw2.js):
+   *    nav:   button.rpage-floatctl__btn  aria-label/title "Next chapter"
+   *                                    /  "Previous chapter" (capital P!)
+   *    end:   button.rpage-chap-ending__nav-btn (Prev/Next, no aria-label)
+   *    zoom:  button.rpage-zoom__btn     "Shrink image" / "Enlarge image"
+   *                                 (+ a second widget: "Zoom out"/"Zoom in")
+   *  Real chapter URLs: /title/<slug>/<id>-chapter-<n> (see isReader above).
+   * ------------------------------------------------------------------ */
+  function clickReaderBtn(sel) {
+    const btn = document.querySelector(sel);
     if (btn && !btn.disabled) { btn.click(); return true; }
     return false;
   }
 
   function onKeydown(e) {
-    if (!isReader()) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTyping(e.target)) return;
 
-    switch (e.key) {
-      case 'ArrowRight':
-        e.preventDefault();
-        clickReaderBtn('Next chapter');
-        break;
-      case ' ':                       // Space
-        e.preventDefault();
-        clickReaderBtn('Next chapter');
-        break;
-      case 'ArrowLeft':
-        e.preventDefault();
-        clickReaderBtn('Previous chapter');
-        break;
-      case '-':
-        e.preventDefault();
-        clickZoomBtn('Shrink image') || clickZoomBtn('Zoom out');
-        break;
-      case '+':
-      case '=':
-        e.preventDefault();
-        clickZoomBtn('Enlarge image') || clickZoomBtn('Zoom in');
-        break;
+    if (FEATURES.chapterKeys && isReader()) {
+      switch (e.key) {
+        case 'ArrowRight':
+        case ' ':                       // Space
+          e.preventDefault();
+          clickReaderBtn('.rpage-floatctl__btn[aria-label="Next chapter"], .rpage-floatctl__btn[title="Next chapter"]')
+            || clickReaderBtn('button[aria-label="Next chapter"], button[title="Next chapter"]');
+          break;
+        case 'ArrowLeft':
+          e.preventDefault();
+          clickReaderBtn('.rpage-floatctl__btn[aria-label="Previous chapter"], .rpage-floatctl__btn[title="Previous chapter"]')
+            || clickReaderBtn('.rpage-chap-ending__nav-btn[title="Previous chapter"]')
+            || clickReaderBtn('button[aria-label="Previous chapter"], button[title="Previous chapter"]');
+          break;
+        case '-':
+          e.preventDefault();
+          clickReaderBtn('.rpage-zoom__btn[aria-label="Shrink image"]')
+            || clickReaderBtn('.rpage-zoom__btn[aria-label="Zoom out"]');
+          break;
+        case '+':
+        case '=':
+          e.preventDefault();
+          clickReaderBtn('.rpage-zoom__btn[aria-label="Enlarge image"]')
+            || clickReaderBtn('.rpage-zoom__btn[aria-label="Zoom in"]');
+          break;
+      }
+      return;
+    }
+
+    // user page, Titles tab: ←/→ (Space = next) change page.
+    // The site's npager is an 8-number sliding window: Prev/First are not
+    // rendered on the first pages of the window (user sees pages 1-5) and
+    // Next/Last vanish on the last 4 (total shifts as bookmarks change), so
+    // the arrow buttons alone miss those pages. Fallback chain — all through
+    // the site's own SPA handlers (no reload, ?page= stays in sync):
+    //   1. the rendered Prev/Next nav button, if this page has one;
+    //   2. the site's number button for page±1 — the window math keeps it
+    //      rendered whenever that page exists; its handler updates React
+    //      state and rewrites ?page= (the "+1/-1 in the URL");
+    //   3. nothing (boundary: page 0 or past the last) → no-op.
+    if (FEATURES.bookmarkNav
+        && location.pathname === '/user' && new URLSearchParams(location.search).get('tab') === 'titles') {
+      const dir = (e.key === 'ArrowRight' || e.key === ' ') ? 1
+                : (e.key === 'ArrowLeft' ? -1 : 0);
+      if (dir) {
+        const active = document.querySelector('.npager__num.is-active');
+        const current = active ? Number(active.textContent)
+                                : (Number(new URLSearchParams(location.search).get('page')) || 1);
+        const target = current + dir;
+        if (target >= 1) {
+          const nav = document.querySelector(`.npager__nav[aria-label="${dir > 0 ? 'Next' : 'Previous'} page"]`);
+          const num = [...document.querySelectorAll('.npager__num')]
+            .find(b => Number(b.textContent) === target);
+          const hit = (nav && !nav.disabled) ? nav : num;
+          if (hit) { e.preventDefault(); hit.click(); }
+        }
+      }
     }
   }
 
@@ -613,6 +528,76 @@ iframe[width="1"][height="1"][src*="cloudflare"],
   }
 
   /* ------------------------------------------------------------------ *
+   *  9. Side column cleanup
+   *
+   *  Real markup (from the live site): the home .side-col has 5 panels —
+   *  1. PWA promo + popular manga (ol.side-list)  → KEEP
+   *  2. Top 10 Uploaders   (ol.top-uploaders)      → remove
+   *  3. Latest Posts       (ul.latest-posts)       → remove
+   *  4. Latest Reviews     (ul.comments.latest-reviews) → remove
+   *  5. Latest Comments    (bare ul.comments)      → remove
+   *  Scoped to .side-col so the /uploaders leaderboard (top-uploaders--full)
+   *  and reader/title comment lists are never touched.
+   * ------------------------------------------------------------------ */
+  const SIDE_REMOVE_SELECTORS = [
+    '.side-col aside:has(ol.top-uploaders)',         // Top 10 Uploaders
+    '.side-col aside:has(ul.latest-posts)',          // Latest Posts
+    '.side-col aside:has(ul.latest-reviews)',        // Latest Reviews
+  ];
+
+  function removeSidePanels(root) {
+    const doc = root || document;
+    if (!doc.querySelectorAll) return;
+    for (const sel of SIDE_REMOVE_SELECTORS) {
+      try { doc.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* :has unsupported */ }
+    }
+    // Latest Comments: side-col asides that contain neither the popular list
+    // nor the PWA group — i.e. the leftover bare-ul.comments panel. Verify by
+    // list class so a future extra panel is only removed if it IS one of the
+    // four widget types (bare ul.comments here).
+    for (const aside of [...doc.querySelectorAll('.side-col > aside.panel')]) {
+      if (aside.querySelector('ol.top-uploaders, ul.latest-posts, ul.latest-reviews')) { aside.remove(); continue; }
+      // bare ul.comments and nothing else of value → Latest Comments panel
+      const lists = [...aside.querySelectorAll(':scope ul, :scope ol')];
+      if (lists.length && lists.every(l => l.classList.contains('comments'))) aside.remove();
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  10. Title page side column order — Recommendations above
+   *      "Featured in collections" inside .mpage__side.
+   *
+   *  Site order (from the live bundle): Verdict (Qu), Featured in
+   *  collections (ut), Recommendations (xt). Each renders as
+   *  section.mpage__sec (expanded) or section.section--minimized with a
+   *  span.rail-minimized__title (minimized) — handle both. Identify the
+   *  two sections by their heading text; move Recommendations directly
+   *  before Featured. Idempotent: no-op when already in order, and safe
+   *  if either section is absent (e.g. no collections yet).
+   * ------------------------------------------------------------------ */
+  const RECS_TEXT = 'Recommendations';
+  const FEATURED_TEXT = 'Featured in collections';
+
+  function sectionTitle(sec) {
+    if (!sec) return '';
+    const h = sec.querySelector('.mpage__sec-title, .rail-minimized__title');
+    return (h && h.textContent || '').trim();
+  }
+
+  function reorderTitleSide(root) {
+    const doc = root || document;
+    if (!doc.querySelectorAll) return;
+    const side = doc.querySelector('.mpage__side');
+    if (!side) return;                                // not a title page / no side col
+    const secs = [...side.children].filter(el => el.tagName === 'SECTION');
+    const recs = secs.find(s => sectionTitle(s) === RECS_TEXT);
+    const feat = secs.find(s => sectionTitle(s) === FEATURED_TEXT);
+    if (!recs || !feat) return;                       // nothing to reorder
+    if (recs.nextElementSibling === feat) return;     // already in the desired order
+    side.insertBefore(recs, feat);                    // moves the whole section
+  }
+
+  /* ------------------------------------------------------------------ *
    *  Boot + observers
    * ------------------------------------------------------------------ */
   function init() {
@@ -636,20 +621,18 @@ iframe[width="1"][height="1"][src*="cloudflare"],
       }
     } catch { /* never block the page on prefs */ }
 
-    // --- fetch sniffer (feeds the top pager the true page count) ---
-    installFetchSniffer();
-
     // --- keyboard shortcuts ---
     window.addEventListener('keydown', onKeydown, true);
 
     // --- dynamic DOM features ---
     const runAll = () => {
       addHistoryButton();
-      buildTopPager();
       reorderCardMeta(document);
       colorProgress(document);
       if (stripAdScripts) stripAdScripts(document);
       sweepAdNodes(document);
+      removeSidePanels(document);
+      reorderTitleSide(document);                      // title page: recs above featured
     };
     runAll();
 
@@ -661,23 +644,15 @@ iframe[width="1"][height="1"][src*="cloudflare"],
       requestAnimationFrame(() => {
         scheduled = false;
         addHistoryButton();
-        buildTopPager();                              // re-syncs when current page changes
         reorderCardMeta(document);
         colorProgress(document);
         if (stripAdScripts) stripAdScripts(document);
         sweepAdNodes(document);
+        removeSidePanels(document);                    // side col panels (React re-mounts)
+        reorderTitleSide(document);                    // title side re-order (React re-mounts)
       });
     });
     mo.observe(document.documentElement, { childList: true, subtree: true });
-
-    // Re-build pager on SPA URL changes (tab/page navigation without reload)
-    let lastUrl = location.href;
-    setInterval(() => {
-      if (location.href !== lastUrl) {
-        lastUrl = location.href;
-        buildTopPager();
-      }
-    }, 300);
   }
 
   if (document.readyState === 'loading') {
