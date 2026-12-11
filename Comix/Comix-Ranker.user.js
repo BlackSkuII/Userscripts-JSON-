@@ -4,7 +4,7 @@
 // @version      1.2
 // @description  Scans all groups on the page, ranks them based on a priority list, and awards Gold, Silver, and Bronze to the top 3.
 // @author       BlackSkuII
-// @match        *://*.comix.to/*
+// @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
 // @grant        none
 // @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix-Ranker.user.js
 // @downloadURL  https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix-Ranker.user.js
