@@ -6,8 +6,8 @@
 // @author       BlackSkull
 // @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
 // @grant        none
-// @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix.user.js
-// @downloadURL  https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix.user.js
+// @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix.user.js
+// @downloadURL  https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix.user.js
 // @run-at       document-start
 // @noframes
 // ==/UserScript==
