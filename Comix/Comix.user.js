@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Comix.to Custom CSS ++
-// @namespace    https://github.com/BlackSkuII
-// @version      6.2
+// @namespace    http://tampermonkey.net/
+// @version      6.3
 // @description  Override :root CSS variables and inject custom CSS rules
-// @author       BlackSkuII + arena.ai
-// @match        https://comix.to/*
+// @author       You + arena.ai
+// @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
 // @grant        none
-// @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix.user.js
-// @downloadURL  https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix/Comix.user.js
+// @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix.user.js
+// @downloadURL  https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix.user.js
 // @run-at       document-start
 // @noframes
 // ==/UserScript==
@@ -376,7 +376,7 @@
     // =========================
     // KEYBOARD (single listener)
     // =========================
-    const readerUrlRegex = /^https?:\/\/comix\.to\/title\/.+\/.+-chapter-.+/;
+    const readerUrlRegex = /^https?:\/\/comix\.(to|info|li|st|ws)\/title\/.+\/.+-chapter-.+/;
     document.addEventListener('keydown', (e) => {
         const tag = document.activeElement?.tagName?.toLowerCase();
         if (tag === 'input' || tag === 'textarea' || document.activeElement.isContentEditable) return;
