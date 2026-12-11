@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Comix Translator Medal Ranker
 // @namespace    https://github.com/BlackSkuII
-// @version      1.2
+// @version      1.3
 // @description  Scans all groups on the page, ranks them based on a priority list, and awards Gold, Silver, and Bronze to the top 3.
 // @author       BlackSkuII
 // @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
