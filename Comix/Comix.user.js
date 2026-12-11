@@ -1,9 +1,9 @@
 // ==UserScript==
-// @name         Comix.to Custom CSS ++
-// @namespace    http://tampermonkey.net/
-// @version      6.3
-// @description  Override :root CSS variables and inject custom CSS rules
-// @author       You + arena.ai
+// @name         Comix+
+// @namespace    https://github.com/BlackSkuII
+// @version      7.0
+// @description  AMOLED purple theme, rounded zoom controls, History button, top pagination with first/last/ellipses, card meta reorder, chapter progress colors, reader keyboard shortcuts, content preferences, and an ad/popup/redirect blocker — for comix.li / comix.st / comix.ws
+// @author       BlackSkull
 // @include      /^https:\/\/comix\.(to|info|li|st|ws)\/.*/
 // @grant        none
 // @updateURL    https://github.com/BlackSkuII/Userscripts-JSON-/raw/refs/heads/main/Comix.user.js
@@ -12,400 +12,677 @@
 // @noframes
 // ==/UserScript==
 
-// v6 changes vs v5.6 (aimed at the "third-party apps or extensions" block):
-//  1. Removed the unused @grant GM_addStyle/GM_getValue/GM_setValue.
-//     They were declared but never called. With grants, Tampermonkey runs
-//     the script in its sandbox and exposes a GM_* bridge; with
-//     `@grant none` this plain DOM script just runs as page JS.
-//  2. ONE shared, throttled MutationObserver instead of FIVE observers
-//     all watching documentElement+subtree and firing on every mutation
-//     (including the script's own edits -> constant churn).
-//  3. CSS is injected ONCE into <head> (v5 appended a <style> to <html>
-//     on window `load`, i.e. a stray <style> child of <html> that sits
-//     there permanently). Still a <style> element - see notes in chat.
-//  4. History "button" is now a normal <a href="/user?tab=titles&page=1">
-//     instead of a <button> + history.pushState() + a synthetic
-//     PopStateEvent. Tampering with history/popstate is both fragile
-//     (React Router may not pick it up) and a classic tamper signal.
-//  5. No invented global-looking ids/classes where avoidable, no
-//     inline `style.color` painting on every .card__ch scan unless the
-//     value actually changed, and observers ignore our own nodes.
-//  6. Fixed `event` (global) -> `e` bug in the chapter key handler.
-//
-// NOTE: nothing here spoofs fingerprints or hides from a detector on
-// purpose. If the site checks computed styles / extra DOM at all, ANY
-// version of these features can trip it. Test feature-by-feature
-// with the FEATURES switches below.
-
 (function () {
-    'use strict';
+  'use strict';
 
-    // ---- turn blocks off here first when bisecting the block message ----
-    const FEATURES = {
-        css: true,
-        historyButton: true,
-        cardReorder: true,
-        chapterKeys: true,
-        bookmarkNav: true,
-        progressColors: true,
-        contentPrefs: true, // CONTENT FILTER=Pornographic + block Boy Love & Tragedy
+  /* ------------------------------------------------------------------ *
+   *  Config
+   * ------------------------------------------------------------------ */
+  const CFG = {
+    accent:        '#a855f7',              // purple accent
+    accent2:       '#c084fc',              // lighter purple for hovers
+    accentInk:     '#160826',              // dark ink on accent fills
+    progress: {
+      none:    '#a855f7',                 // no chapters viewed  → purple
+      partial: '#ef4444',                 // partially read       → red
+      full:    '#22c55e',                 // fully read           → green
+      over:    '#f59e0b',                 // viewed > total       → gold
+    },
+    blockedGenres: [8, 29],                // 8 = Boy Love, 29 = Tragedy
+    contentRatings: ['safe', 'suggestive', 'erotica', 'pornographic'],
+    pagerSpread: 4,                        // pages shown before/after current
+    historyIcon: '𖤘',                      // U+16918 BAMUM LETTER PHASE-D NDON
+    historyHref: '/user?tab=titles&page=1',
+    sessionKey: 'cxplus.prefsApplied',
+  };
+
+  const isReader = () => /^\/title\/[^/]+\/chapter\//.test(location.pathname);
+
+  /* ------------------------------------------------------------------ *
+   *  1. Custom CSS — AMOLED purple dark mode + layout tweaks
+   * ------------------------------------------------------------------ */
+  const AMOLED_CSS = `
+:root, html[data-theme="main"], html[data-theme="dark"], html[data-theme="light"] {
+  --bg:            #000000   !important;
+  --bg-rgb:        0 0 0     !important;
+  --bg-2:          #000000   !important;
+  --bg-2-rgb:      0 0 0     !important;
+  --surface:       #0a0a0a   !important;
+  --surface-rgb:   10 10 10  !important;
+  --surface-2:     #141414   !important;
+  --surface-2-rgb: 20 20 20  !important;
+  --surface-3:     #1e1e1e   !important;
+  --surface-3-rgb: 30 30 30  !important;
+  --reader-bg:     #000000   !important;
+  --text-emphasis: #f5f0ff   !important;
+  --text:          #e6e0f5   !important;
+  --text-2:        #a89ec0   !important;
+  --text-3:        #7d7395   !important;
+  --text-4:        #564e6b   !important;
+  --accent:        ${CFG.accent}  !important;
+  --accent-rgb:    168 85 247  !important;
+  --accent-2:      ${CFG.accent2} !important;
+  --accent-2-rgb:  192 132 252 !important;
+  --accent-ink:    ${CFG.accentInk} !important;
+  --border:        transparent !important;
+  --border-2:      #1f1b29  !important;
+}
+
+/* --- Reader zoom buttons: rounded + purple tint --- */
+.rpage-zoom__btn, .rpage-floatctl__btn {
+  border-radius: 999px !important;
+}
+.rpage-zoom__btn:not(:disabled) {
+  background: rgba(168, 85, 247, .14) !important;
+  color: var(--accent-2) !important;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.rpage-zoom__btn:not(:disabled):hover {
+  background: rgba(168, 85, 247, .32) !important;
+  color: #ffffff !important;
+  transform: translateY(-1px);
+}
+.rpage-zoom__btn:not(:disabled):active {
+  transform: translateY(0);
+}
+
+/* --- Desktop grids: 5 columns --- */
+@media (min-width: 1181px) {
+  .list-grid--cards { grid-template-columns: repeat(5, 1fr) !important; }
+  .grid-updates     { grid-template-columns: repeat(5, 1fr) !important; }
+}
+
+/* --- Reader title (chapter-ending block) --- */
+.rpage-chap-ending__title {
+  font-size: var(--text-xl) !important;
+  max-width: min(640px, 100%);
+}
+.rpage-chap-ending__info { max-width: 100%; }
+
+/* --- Mobile: hide Settings, Browse, notification bell, announcements --- */
+@media (max-width: 760px) {
+  .topnav__right > .settings,
+  .topnav__right > .browse,
+  .topnav__right > .notifbell,
+  aside.announce {
+    display: none !important;
+  }
+}
+
+/* --- History button look --- */
+.cxplus-history {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: var(--radius);
+  color: var(--text-2); text-decoration: none; font-size: 19px; line-height: 1;
+  background: transparent; cursor: pointer; user-select: none;
+  transition: background .12s ease, color .12s ease;
+}
+.cxplus-history:hover { background: var(--surface-2); color: var(--accent); }
+@media (max-width: 760px) { .cxplus-history { width: 30px; height: 30px; font-size: 17px; } }
+
+/* --- Top pagination (mirrors npager look, adds ellipses) --- */
+.cxplus-pager {
+  display: flex; justify-content: center; align-items: center;
+  gap: 6px; margin: 4px 0 20px; flex-wrap: wrap;
+}
+.cxplus-pager__btn {
+  min-width: 32px; height: 32px; padding: 0 10px;
+  border-radius: var(--radius); border: 0; cursor: pointer;
+  background: var(--surface); color: var(--text);
+  font-size: var(--text-sm); font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .15s, color .15s;
+}
+.cxplus-pager__btn:hover:not(:disabled):not(.is-active) { background: var(--surface-2); color: var(--text-emphasis); }
+.cxplus-pager__btn:disabled { opacity: .35; cursor: default; color: var(--text-3); }
+.cxplus-pager__btn.is-active { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.cxplus-pager__gap { color: var(--text-3); min-width: 14px; text-align: center; user-select: none; }
+.cxplus-pager__nav svg { display: block; }
+
+/* --- Chapter progress colors (span-level fallback; JS adds data attr) --- */
+.card__ch[data-cxplus="none"]    { color: ${CFG.progress.none}    !important; }
+.card__ch[data-cxplus="partial"] { color: ${CFG.progress.partial} !important; }
+.card__ch[data-cxplus="full"]    { color: ${CFG.progress.full}    !important; }
+.card__ch[data-cxplus="over"]    { color: ${CFG.progress.over}    !important; }
+
+/* ------------------------------------------------------------------ *
+ *  8. Ad blocker — hide sponsor banners, promo panels, analytics
+ * ------------------------------------------------------------------ */
+/* Gotaku sponsor banner (home page + chapter ending) */
+.home-banner,
+.rpage-chap-ending__banner,
+a[href*="gotaku.to"],
+a[href*="utm_source"][rel~="sponsored"],
+img[src*="gotaku-banner"] {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* PWA / Discord promo panels */
+.pwa-banner,
+.pwa-banner-group,
+aside.panel .pwa-banner-group {
+  display: none !important;
+}
+
+/* Cloudflare analytics beacon + its 1x1 hidden iframe */
+iframe[src*="cloudflareinsights.com"],
+script[src*="cloudflareinsights.com"],
+iframe[width="1"][height="1"][src*="cloudflare"],
+[data-cf-beacon] {
+  display: none !important;
+}
+
+/* Generic ad containers (future-proofing; harmless if unmatched) */
+.adsbygoogle, .ad-banner, .ad-container, .advert,
+[id^="google_ads"], [id^="div-gpt-ad"],
+[class*="ad-slot"], [id*="ad-banner"] {
+  display: none !important;
+}
+`;
+
+  function injectCSS(css, id) {
+    const el = document.createElement('style');
+    el.id = id;
+    el.textContent = css;
+    document.documentElement.appendChild(el);
+    return el;
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  2. History button (regular hyperlink, beside the user menu)
+   * ------------------------------------------------------------------ */
+  function addHistoryButton() {
+    const right = document.querySelector('.topnav__right');
+    if (!right || right.querySelector('.cxplus-history')) return;
+
+    const userMenu = right.querySelector('.usermenu');
+    const a = document.createElement('a');
+    a.className = 'cxplus-history';
+    a.href = CFG.historyHref;
+    a.title = 'History';
+    a.setAttribute('aria-label', 'History');
+    a.textContent = CFG.historyIcon;
+    if (userMenu && userMenu.parentElement === right) {
+      right.insertBefore(a, userMenu);               // beside (before) the user menu
+    } else {
+      right.appendChild(a);
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  3. Top pagination for the Titles/Bookmarks page
+   * ------------------------------------------------------------------ */
+
+  // Build page-number list: first, last, ±spread around current, with gaps.
+  function pageList(current, total, spread) {
+    const pages = new Set([1, total, current]);
+    for (let p = current - spread; p <= current + spread; p++) {
+      if (p >= 1 && p <= total) pages.add(p);
+    }
+    const sorted = [...pages].sort((a, b) => a - b);
+    const out = [];                                   // number | 'gap'
+    let prev = 0;
+    for (const p of sorted) {
+      if (p - prev > 1) out.push('gap');
+      out.push(p);
+      prev = p;
+    }
+    return out;
+  }
+
+  /* Real page counts are recovered by sniffing the site's own API responses
+   * (fetch wrapper below): {items: [...], meta: {page, lastPage, ...}}. */
+  const pagerState = { total: 0 };
+
+  function installFetchSniffer() {
+    const origFetch = window.fetch;
+    if (typeof origFetch !== 'function' || origFetch.__cxplus) return;
+    const wrapped = function (input, init) {
+      const p = origFetch.apply(this, arguments);
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (/following-feed|\/me\/following/.test(url)) {
+          p.then(res => {
+            if (!res.ok) return;
+            const clone = res.clone();
+            clone.json().then(body => {
+              const meta = body && body.meta;
+              if (meta && Number.isFinite(Number(meta.lastPage))) {
+                const t = Number(meta.lastPage);
+                if (t > 0 && t !== pagerState.total) {
+                  pagerState.total = t;
+                  buildTopPager();                     // re-render with the true total
+                }
+              }
+            }).catch(() => {});
+          }).catch(() => {});
+        }
+      } catch { /* never break the site's requests */ }
+      return p;
+    };
+    wrapped.__cxplus = true;
+    window.fetch = wrapped;
+  }
+
+  function buildTopPager() {
+    // only on the Titles tab of the user page
+    const params = new URLSearchParams(location.search);
+    const tab = params.get('tab');
+    if (tab !== 'titles') return;
+
+    const container = document.querySelector('.gpage__pager');
+    if (!container) return;                           // single page (no pager at all)
+
+    const bottom = container.querySelector('.npager');
+    let current = Number(params.get('page')) || 1;
+    let total = pagerState.total;
+
+    if (bottom) {
+      const active = bottom.querySelector('.npager__num.is-active');
+      if (active) current = Number(active.textContent) || current;
+      if (!total) {
+        // npager shows a sliding 9-slot window; best DOM-only estimate is the
+        // largest visible number. The sniffer replaces it with the true count
+        // as soon as the API response for this page arrives.
+        const nums = [...bottom.querySelectorAll('.npager__num')].map(n => Number(n.textContent));
+        const navBtns = [...bottom.querySelectorAll('.npager__nav')];
+        const nextBtn = navBtns.find(b => (b.getAttribute('aria-label') || '').includes('Next'));
+        const lastBtn = navBtns[navBtns.length - 1];
+        total = nums.length ? Math.max(...nums) : current;
+        if (nextBtn && nextBtn.disabled && lastBtn && lastBtn.disabled) {
+          total = Math.max(total, current);            // final window: max visible IS the total
+        }
+      }
+    }
+    if (!total || total < current) total = current;
+    if (total <= 1) return;
+    let host = document.querySelector('.cxplus-pager');
+    if (host) host.remove();
+    host = document.createElement('nav');
+    host.className = 'cxplus-pager';
+    host.setAttribute('aria-label', 'Pagination (top)');
+
+    const mkBtn = (html, page, label, extra) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cxplus-pager__btn' + (extra || '');
+      b.innerHTML = html;
+      if (label) b.setAttribute('aria-label', label);
+      if (page == null) { b.disabled = true; return b; }
+      b.addEventListener('click', () => {
+        const u = new URL(location.href);
+        u.searchParams.set('tab', 'titles');
+        u.searchParams.set('page', String(page));
+        location.href = u.pathname + u.search;        // real navigation, like a hyperlink
+      });
+      return b;
     };
 
-    // =========================
-    // CONTENT FILTER + BLOCKED GENRES
-    // =========================
-    // How the site stores this (from tn5h4x-ZPSxpfiy.js / tn5h4x-CjZgwTIL.js):
-    //   A persisted Zustand store in localStorage["settings_v2"] (version: 2):
-    //     { state: { contentFilter: "safe"|"suggestive"|"erotica"|"pornographic",
-    //                blockedGenres: [<genreId>, ...], ... }, version: 2 }
-    //   "Suggestive" is the default. "pornographic" shows ALL content:
-    //     oj() expands it to ["safe","suggestive","erotica","pornographic"],
-    //     which is exactly what shows up in the API URLs as
-    //     content_rating[]=safe&content_rating[]=suggestive&
-    //     content_rating[]=erotica&content_rating[]=pornographic
-    //   Blocked genres are stored by numeric id only and are sent as
-    //     genres_ex[]=<id>
-    //   Confirmed from the site's own network traffic when clicking the
-    //   chips in Settings > Content preferences > BLOCKED GENRES:
-    //     Boy Love = 8   (genres_ex[]=8)
-    //     Tragedy  = 29  (genres_ex[]=8&genres_ex[]=29)
-    //
-    // Strategy (no fake Settings-UI clicking, no extra API calls):
-    //   At document-start, patch localStorage BEFORE the app hydrates its
-    //   store from it, so the app simply loads our values as its own.
-    //   After load, if the already-running app had old in-memory settings
-    //   when we first patched, reload at most once per session so it
-    //   picks the change up. Any genres you blocked yourself are kept.
-    const DESIRED_CONTENT_FILTER = 'pornographic';
-    const DESIRED_BLOCKED_GENRES = [
-        { label: 'Boy Love', id: 8 },
-        { label: 'Tragedy', id: 29 },
-    ];
-    const SETTINGS_KEY = 'settings_v2';
-    const RELOAD_GUARD_KEY = 'comixpp_settings_reloaded_v2';
+    const chevL  = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
+    const chevR  = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+    const chevLL = chevL + chevL, chevRR = chevR + chevR;
 
-    function readSettings() {
-        try {
-            const raw = localStorage.getItem(SETTINGS_KEY);
-            if (!raw) return null;
-            const parsed = JSON.parse(raw);
-            if (!parsed || typeof parsed !== 'object' || !parsed.state) return null;
-            return parsed;
-        } catch { return null; }
+    host.appendChild(mkBtn(chevL, current > 1 ? current - 1 : null, 'Previous page'));
+    host.appendChild(mkBtn(chevLL, current > 1 ? 1 : null, 'First page'));
+
+    for (const item of pageList(current, total, CFG.pagerSpread)) {
+      if (item === 'gap') {
+        const g = document.createElement('span');
+        g.className = 'cxplus-pager__gap';
+        g.textContent = '…';
+        host.appendChild(g);
+      } else {
+        host.appendChild(mkBtn(String(item), item, 'Page ' + item,
+                               item === current ? ' is-active' : ''));
+      }
     }
 
-    function writeSettings(parsed) {
-        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(parsed)); } catch {}
+    host.appendChild(mkBtn(chevRR, current < total ? total : null, 'Last page'));
+    host.appendChild(mkBtn(chevR, current < total ? current + 1 : null, 'Next page'));
+
+    const anchor = container.closest('.user-content') || container.parentElement;
+    const grid = anchor && (anchor.querySelector('.list-grid--cards') || anchor.querySelector('.list-grid'));
+    (grid || container).parentElement.insertBefore(host, (grid || container));
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  4. Card layout: move .card__meta right after .card__title
+   * ------------------------------------------------------------------ */
+  function reorderCardMeta(root) {
+    const cards = (root || document).querySelectorAll('.card__body');
+    for (const body of cards) {
+      const title = body.querySelector(':scope > .card__title');
+      const meta  = body.querySelector(':scope > .card__meta');
+      if (title && meta && meta.previousElementSibling !== title) {
+        title.insertAdjacentElement('afterend', meta);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  5. Chapter progress colors
+   * ------------------------------------------------------------------ */
+  function colorProgress(root) {
+    const spans = (root || document).querySelectorAll('.card__ch');
+    for (const span of spans) {
+      if (span.dataset.cxplus) continue;
+      const text = span.textContent || '';
+      const m = text.match(/(\d+)\s*\/\s*(\d+)/);
+      if (!m) {
+        // "No chapters viewed (—)": dash marker or bare "Ch.x" without a ratio
+        span.dataset.cxplus = 'none';
+        continue;
+      }
+      const read = Number(m[1]), tot = Number(m[2]);
+      if (read > tot)                 span.dataset.cxplus = 'over';    // gold
+      else if (read === tot)          span.dataset.cxplus = 'full';    // green
+      else                            span.dataset.cxplus = 'partial'; // red
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  6. Chapter keyboard shortcuts
+   * ------------------------------------------------------------------ */
+  function isTyping(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+        || el.isContentEditable === true;
+  }
+
+  function clickReaderBtn(aria) {
+    const btn = document.querySelector(`.rpage-floatctl__btn[aria-label="${aria}"], .rpage-chap-ending__nav-btn[title="${aria}"]`)
+      || document.querySelector(`button[aria-label="${aria}"]`);
+    if (btn && !btn.disabled) { btn.click(); return true; }
+    return false;
+  }
+
+  function clickZoomBtn(aria) {
+    const btn = document.querySelector(`.rpage-zoom__btn[aria-label="${aria}"]`);
+    if (btn && !btn.disabled) { btn.click(); return true; }
+    return false;
+  }
+
+  function onKeydown(e) {
+    if (!isReader()) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTyping(e.target)) return;
+
+    switch (e.key) {
+      case 'ArrowRight':
+        e.preventDefault();
+        clickReaderBtn('Next chapter');
+        break;
+      case ' ':                       // Space
+        e.preventDefault();
+        clickReaderBtn('Next chapter');
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        clickReaderBtn('Previous chapter');
+        break;
+      case '-':
+        e.preventDefault();
+        clickZoomBtn('Shrink image') || clickZoomBtn('Zoom out');
+        break;
+      case '+':
+      case '=':
+        e.preventDefault();
+        clickZoomBtn('Enlarge image') || clickZoomBtn('Zoom in');
+        break;
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  7. Content preferences (settings_v2)
+   * ------------------------------------------------------------------ */
+  function readSettings() {
+    try {
+      const raw = localStorage.getItem('settings_v2');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.state && typeof parsed.state === 'object') {
+        return parsed;
+      }
+      return null;
+    } catch { return null; }
+  }
+
+  function applyContentPrefs() {
+    let changed = false;
+    let settings = readSettings();
+
+    if (!settings) {
+      // bootstrap a minimal persisted shape; the site's migrate (v4) will accept it
+      settings = { state: {}, version: 4 };
+    }
+    const s = settings.state;
+
+    // Content Filter → Pornographic (all four ratings enabled)
+    const want = [...CFG.contentRatings];
+    const have = Array.isArray(s.contentRatings) ? s.contentRatings : null;
+    if (!have || want.length !== have.length || want.some((r, i) => r !== have[i])) {
+      s.contentRatings = want;
+      changed = true;
     }
 
-    // Apply contentFilter + blocked genre ids. Returns true if changed.
-    function applyContentPrefsToStorage() {
-        const parsed = readSettings() || { state: {}, version: 2 };
-        const state = parsed.state;
-        let changed = false;
-
-        if (state.contentFilter !== DESIRED_CONTENT_FILTER) {
-            state.contentFilter = DESIRED_CONTENT_FILTER;
-            changed = true;
-        }
-
-        const current = Array.isArray(state.blockedGenres) ? state.blockedGenres : [];
-        const merged = [...current];
-        for (const { id } of DESIRED_BLOCKED_GENRES) {
-            // Store holds numbers; compare loosely in case of strings.
-            if (!merged.some(x => String(x) === String(id))) merged.push(id);
-        }
-        if (merged.length !== current.length || !Array.isArray(state.blockedGenres)) {
-            state.blockedGenres = merged;
-            changed = true;
-        }
-
-        if (changed) writeSettings(parsed);
-        return changed;
+    // Block genres 8 (Boy Love) and 29 (Tragedy), preserving existing ones
+    if (!Array.isArray(s.blockedGenres)) s.blockedGenres = [];
+    for (const id of CFG.blockedGenres) {
+      if (!s.blockedGenres.includes(id)) { s.blockedGenres.push(id); changed = true; }
     }
 
-    function settingsAlreadySatisfied() {
-        const parsed = readSettings();
-        if (!parsed || parsed.state.contentFilter !== DESIRED_CONTENT_FILTER) return false;
-        const current = Array.isArray(parsed.state.blockedGenres) ? parsed.state.blockedGenres : [];
-        return DESIRED_BLOCKED_GENRES.every(({ id }) => current.some(x => String(x) === String(id)));
+    if (changed) {
+      settings.version = 4;
+      try {
+        localStorage.setItem('settings_v2', JSON.stringify(settings));
+        sessionStorage.setItem(CFG.sessionKey, '1');
+        return 'reload';                              // caller decides to reload once
+      } catch { /* storage full / blocked: give up silently */ }
     }
+    return 'noop';
+  }
 
-    let contentPrefsStarted = false;
-    function resolveAndApplyContentPrefs() {
-        if (!FEATURES.contentPrefs || contentPrefsStarted) return;
-        contentPrefsStarted = true;
-        // Storage was already patched at document-start, so normally this
-        // is a no-op check. Only if the live app overwrote/re-hydrated old
-        // values do we patch again - and reload once so it re-hydrates.
-        const changed = applyContentPrefsToStorage();
-        if (changed && settingsAlreadySatisfied()) {
-            const signature = DESIRED_BLOCKED_GENRES.map(g => g.id).join(',');
-            if (sessionStorage.getItem(RELOAD_GUARD_KEY) !== signature) {
-                sessionStorage.setItem(RELOAD_GUARD_KEY, signature);
-                location.reload();
-            }
-        }
-    }
+  /* ------------------------------------------------------------------ *
+   *  8. Ad blocker — network, popup and redirect blocking
+   *
+   *  Findings from the site's own bundles: its ad surface is the Gotaku
+   *  sponsor banner (home + chapter ending), PWA/Discord promo panels,
+   *  and the Cloudflare Insights analytics beacon. Cloudflare Turnstile
+   *  (challenges.cloudflare.com) is the CAPTCHA — never blocked. Same-origin
+   *  window.open popups (image viewer, OAuth) are kept working.
+   * ------------------------------------------------------------------ */
+  const AD = {
+    // hostnames whose requests are dropped outright
+    blockHosts: [
+      'gotaku.to',
+      'cloudflareinsights.com',
+      // common third-party ad/analytics networks (future-proofing)
+      'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
+      'googletagmanager.com', 'adservice.google.com', 'adnxs.com',
+      'amazon-adsystem.com', 'taboola.com', 'outbrain.com', 'criteo.com',
+      'scorecardresearch.com', 'quantserve.com', 'hotjar.com',
+    ],
+    // path fragments on SAME-origin URLs that mark ad assets
+    blockPathFragments: ['gotaku-banner', 'utm_source='],
+    allowHosts: ['challenges.cloudflare.com'],      // Turnstile captcha — required
+  };
 
-    // Run at document-start: the app hasn't hydrated settings_v2 yet.
-    if (FEATURES.contentPrefs) applyContentPrefsToStorage();
+  const originHost = () => location.hostname;
 
-    // =========================
-    // CUSTOM PAGE CSS
-    // =========================
-    const customCSS = `
-        :root {
-            --bg: #000 !important;
-            --bg-rgb: 0 0 0 !important;
-            --surface: #000 !important;
-            --surface-rgb: 0 0 0 !important;
-            --bg-2: #000 !important;
-            --bg-2-rgb: 0 0 0 !important;
-            --surface-2: #000 !important;
-            --surface-2-rgb: 0 0 0 !important;
-            --bs-primary: #8765eb;
-            --bs-primary-rgb: 135, 101, 235;
-        }
-        .rpage-zoom__btn{
-            border-radius: 45px;
-            background: rgb(var(--accent-rgb) / .12);
-        }
-        .rpage-zoom__btn:hover{
-            border-radius: 45px;
-            background: var(--accent-2) !important;
-        }
-        @media (hover: hover) and (pointer: fine) {
-            .ugrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-            .rpage-header__title{
-                font-size: 1.25rem !important;
-                max-width: clamp(140px,40vw,620px) !important;
-            }
-        }
-        @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-            .settings, .browse, .notifbell, .announce.announce--accent {
-                display: none !important;
-            }
-        }
-    `;
+  function hostBlocked(urlStr) {
+    try {
+      const u = new URL(urlStr, location.href);
+      const host = u.hostname;
+      if (AD.allowHosts.some(a => host === a || host.endsWith('.' + a))) return false;
+      if (host === originHost()) {
+        // same-origin: only drop known ad asset paths
+        return AD.blockPathFragments.some(f => (u.pathname + u.search).includes(f));
+      }
+      return AD.blockHosts.some(b => host === b || host.endsWith('.' + b));
+    } catch { return false; }
+  }
 
-    let cssDone = false;
-    function injectCSS() {
-        if (!FEATURES.css || cssDone) return;
-        const parent = document.head || document.documentElement;
-        if (!parent) return; // observer will retry once <head> exists
-        const style = document.createElement('style');
-        style.textContent = customCSS;
-        parent.appendChild(style);
-        cssDone = true;
-    }
+  // 8a. Block <script src=...> to ad hosts before it ever executes
+  function installScriptGuard() {
+    const origSet = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+    if (!origSet || origSet.set.__cxplus) return;
+    const newSet = function (v) {
+      if (typeof v === 'string' && hostBlocked(v)) {
+        // neutralize: point at about:blank (request will be a no-op)
+        return origSet.set.call(this, 'about:blank');
+      }
+      return origSet.set.call(this, v);
+    };
+    newSet.__cxplus = true;
+    try { Object.defineProperty(HTMLScriptElement.prototype, 'src', { ...origSet, set: newSet }); }
+    catch { /* prototype locked: CSS/DOM hiding still covers us */ }
 
-    // =========================
-    // HISTORY LINK (was: button + pushState)
-    // =========================
-    function injectHistoryButton() {
-        if (!FEATURES.historyButton) return;
-        if (document.querySelector('a[href="/user?tab=titles&page=1"][data-cx]')) return;
-        const userMenu = document.querySelector('.usermenu');
-        if (!userMenu || !userMenu.parentNode) return;
-        const a = document.createElement('a');
-        a.href = '/user?tab=titles&page=1';
-        a.className = 'icon-btn';
-        a.title = 'History';
-        a.textContent = '𖤘';
-        a.setAttribute('data-cx', '');
-        a.style.fontSize = '1.2rem';
-        a.style.lineHeight = '1';
-        userMenu.parentNode.insertBefore(a, userMenu);
-    }
+    // Remove already-inserted ad scripts (runs before page scripts on document-start)
+    const stripAdScripts = (root) => {
+      for (const s of (root || document).querySelectorAll('script[src]')) {
+        if (hostBlocked(s.src)) s.remove();
+      }
+    };
+    stripAdScripts(document);
+    return stripAdScripts;
+  }
 
-    // =========================
-    // CARD LAYOUT
-    // =========================
-    function reorderCardMeta() {
-        if (!FEATURES.cardReorder) return;
-        document.querySelectorAll('.card__title').forEach(titleEl => {
-            const parent = titleEl.parentNode;
-            if (!parent) return;
-            const metaEl = parent.querySelector('.card__meta');
-            if (metaEl && titleEl.nextElementSibling !== metaEl) titleEl.after(metaEl);
+  // 8b. Block <iframe> creation/loading for ad hosts (keeps same-origin + Turnstile)
+  function installIframeGuard() {
+    const origSet = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+    if (!origSet || origSet.set.__cxplus) return;
+    const newSet = function (v) {
+      if (typeof v === 'string' && hostBlocked(v)) {
+        return origSet.set.call(this, 'about:blank');
+      }
+      return origSet.set.call(this, v);
+    };
+    newSet.__cxplus = true;
+    try { Object.defineProperty(HTMLIFrameElement.prototype, 'src', { ...origSet, set: newSet }); }
+    catch { /* fall back to CSS hiding + mutation removal */ }
+  }
+
+  // 8c. Block cross-origin ad popups/popunders, keep same-origin ones
+  function installPopupGuard() {
+    const origOpen = window.open;
+    if (origOpen.__cxplus) return;
+    const wrapped = function (url, name, features) {
+      if (url != null && String(url) !== '' && String(url) !== 'about:blank') {
+        if (hostBlocked(String(url))) {
+          // ad popup: swallow it
+          return null;
+        }
+      }
+      return origOpen.apply(this, arguments);
+    };
+    wrapped.__cxplus = true;
+    window.open = wrapped;
+  }
+
+  // 8d. Neutralize ad-based top-level redirects (beforeunload/adjump style).
+  //     The site itself never does this today; this is defense in depth. Only
+  //     blocks programmatic navigation TO ad hosts — user clicks are untouched.
+  function installRedirectGuard() {
+    const guard = (fnName) => {
+      const orig = window.location[fnName] && window.location[fnName].bind(window.location);
+      // location.assign/cannot be reassigned on some browsers; try/catch everything
+      try {
+        Object.defineProperty(window.location, fnName, {
+          value: function (url) {
+            if (url != null && hostBlocked(String(url))) return;
+            return orig(url);
+          }, writable: true, configurable: true,
         });
-    }
+      } catch { /* Location props are non-configurable in modern browsers: fine */ }
+    };
+    guard('assign');
+    guard('replace');
+  }
 
-    // =========================
-    // CHAPTER PROGRESS COLORS (only write when changed)
-    // =========================
-    function colorChapterProgress() {
-        if (!FEATURES.progressColors) return;
-        document.querySelectorAll('.card__ch').forEach(span => {
-            const parts = span.textContent.trim().split('/');
-            if (parts.length !== 2) return;
-            const viewedStr = parts[0].trim(), totalStr = parts[1].trim();
-            let color = '';
-            if (viewedStr === '—') color = 'purple';
-            else {
-                const viewed = parseInt(viewedStr, 10), total = parseInt(totalStr, 10);
-                if (isNaN(viewed) || isNaN(total)) return;
-                color = viewed < total ? 'red' : viewed === total ? 'green' : 'gold';
-            }
-            if (span.style.color !== color) span.style.color = color;
-        });
-    }
+  // 8e. Remove ad nodes that slip past CSS (belt and suspenders with the MO)
+  function sweepAdNodes(root) {
+    const doc = root || document;
+    if (!doc.querySelectorAll) return;
+    doc.querySelectorAll(
+      'a[href*="gotaku.to"], img[src*="gotaku-banner"], ' +
+      'iframe[src*="cloudflareinsights.com"], script[src*="cloudflareinsights.com"]'
+    ).forEach(el => el.remove());
+  }
 
-    // =========================
-    // BOOKMARK (titles) TOP PAGINATION
-    // =========================
-    let currentPage = 1, totalPages = 1, lastUrl = location.href;
+  /* ------------------------------------------------------------------ *
+   *  Boot + observers
+   * ------------------------------------------------------------------ */
+  function init() {
+    // --- ad-blocker network guards FIRST: before any page script sets a src ---
+    let stripAdScripts = null;
+    try { stripAdScripts = installScriptGuard(); } catch { /* CSS hiding still applies */ }
+    try { installIframeGuard(); } catch {}
+    try { installPopupGuard(); } catch {}
+    try { installRedirectGuard(); } catch {}
 
-    function isValidPage() {
-        const url = new URL(window.location.href);
-        return url.pathname === '/user'
-            && url.searchParams.get('tab') === 'titles'
-            && !url.searchParams.get('q');
-    }
+    // --- CSS first, before first paint of styles that depend on it ---
+    injectCSS(AMOLED_CSS, 'cxplus-css');
 
-    function createPageLink(page) {
-        const url = new URL(window.location.href);
-        url.searchParams.set('page', page);
-        const a = document.createElement('a');
-        a.href = url.toString();
-        a.textContent = page;
-        a.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;'
-            + 'min-width:32px;height:32px;margin:0 2px;border-radius:6px;'
-            + 'text-decoration:none;font-size:14px;transition:0.2s;color:var(--text-2)';
-        if (page === currentPage) { a.style.color = 'var(--text)'; a.style.fontWeight = 'bold'; }
-        return a;
-    }
+    // --- content prefs: run early, reload at most once per session ---
+    try {
+      const result = applyContentPrefs();
+      if (result === 'reload' && !sessionStorage.getItem(CFG.sessionKey + '.done')) {
+        sessionStorage.setItem(CFG.sessionKey + '.done', '1');
+        location.reload();
+        return;                                       // page reloads; observers re-init
+      }
+    } catch { /* never block the page on prefs */ }
 
-    function buildPagination() {
-        if (!FEATURES.bookmarkNav) return;
-        const topNavExisting = document.querySelector('[data-cx-topnav]');
-        if (!isValidPage()) { topNavExisting?.remove(); return; }
+    // --- fetch sniffer (feeds the top pager the true page count) ---
+    installFetchSniffer();
 
-        const originalPager = document.querySelector('.gpage__pager');
-        if (!originalPager) return;
-        const activeBtn = originalPager.querySelector('.npager__num.is-active');
-        const numBtns = [...originalPager.querySelectorAll('.npager__num')];
-        if (!activeBtn || !numBtns.length) return;
-        const nums = numBtns.map(b => parseInt(b.textContent.trim(), 10)).filter(n => !isNaN(n));
-        if (!nums.length) return;
+    // --- keyboard shortcuts ---
+    window.addEventListener('keydown', onKeydown, true);
 
-        const newCurrentPage = parseInt(activeBtn.textContent.trim(), 10);
-        const newTotalPages = Math.max(...nums);
-        if (isNaN(newCurrentPage) || isNaN(newTotalPages)) return;
-        if (topNavExisting && newCurrentPage === currentPage && newTotalPages === totalPages) return;
-        currentPage = newCurrentPage; totalPages = newTotalPages;
-
-        const nav = document.createElement('div');
-        nav.style.cssText = 'display:flex;justify-content:center;align-items:center;flex-wrap:wrap;width:100%;margin-bottom:10px';
-
-        const url = new URL(window.location.href);
-        const arrow = (page, label, navName) => {
-            const u = new URL(window.location.href); u.searchParams.set('page', page);
-            const a = document.createElement('a');
-            a.href = u.toString(); a.textContent = label;
-            a.style.cssText = 'padding:4px 8px;border-radius:6px;color:var(--text-2);text-decoration:none';
-            a.setAttribute('data-nav', navName);
-            return a;
-        };
-        if (currentPage > 1) nav.appendChild(arrow(currentPage - 1, '<', 'prev'));
-
-        const visible = new Set([1, totalPages]);
-        for (let i = currentPage - 4; i <= currentPage + 4; i++) {
-            if (i > 1 && i < totalPages) visible.add(i);
-        }
-        let last = 0;
-        [...visible].sort((a, b) => a - b).forEach(page => {
-            if (page - last > 1) {
-                const dots = document.createElement('span');
-                dots.textContent = '...';
-                dots.style.cssText = 'margin:0 6px;color:#aaa';
-                nav.appendChild(dots);
-            }
-            nav.appendChild(createPageLink(page));
-            last = page;
-        });
-        if (currentPage < totalPages) nav.appendChild(arrow(currentPage + 1, '>', 'next'));
-
-        const sortTabs = document.querySelector('.uview__sort-tabs');
-        if (!sortTabs || !sortTabs.parentNode) return;
-        let topNav = topNavExisting;
-        if (!topNav) {
-            topNav = document.createElement('div');
-            topNav.setAttribute('data-cx-topnav', '');
-            sortTabs.parentNode.insertBefore(topNav, sortTabs);
-        }
-        topNav.replaceChildren(nav);
-    }
-
-    // =========================
-    // ONE shared observer, rAF-throttled, ignoring our own subtrees
-    // =========================
-    let scheduled = false;
-    function runAll() {
-        scheduled = false;
-        injectCSS();
-        injectHistoryButton();
-        reorderCardMeta();
-        colorChapterProgress();
-        buildPagination();
-    }
-    function schedule() {
-        if (scheduled) return;
-        scheduled = true;
-        requestAnimationFrame(runAll);
-    }
-    const observer = new MutationObserver(mutations => {
-        if (location.href !== lastUrl) { lastUrl = location.href; currentPage = -1; totalPages = -1; }
-        // Ignore mutation batches that only touch nodes we injected.
-        const ours = n => n.nodeType === 1 && (n.hasAttribute?.('data-cx') || n.hasAttribute?.('data-cx-topnav'));
-        if (mutations.every(m => ours(m.target) || [...m.addedNodes].every(ours))) return;
-        schedule();
-    });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    // --- dynamic DOM features ---
+    const runAll = () => {
+      addHistoryButton();
+      buildTopPager();
+      reorderCardMeta(document);
+      colorProgress(document);
+      if (stripAdScripts) stripAdScripts(document);
+      sweepAdNodes(document);
+    };
     runAll();
 
-    // Content prefs: resolve genre labels -> ids once the app/API is up.
-    // (The document-start pass above already handled contentFilter and
-    //  any genre ids cached from a previous visit.)
-    if (FEATURES.contentPrefs) {
-        if (document.readyState === 'complete') setTimeout(resolveAndApplyContentPrefs, 500);
-        else window.addEventListener('load', () => setTimeout(resolveAndApplyContentPrefs, 500), { once: true });
-    }
-
-    // =========================
-    // KEYBOARD (single listener)
-    // =========================
-    const readerUrlRegex = /^https?:\/\/comix\.(to|info|li|st|ws)\/title\/.+\/.+-chapter-.+/;
-    document.addEventListener('keydown', (e) => {
-        const tag = document.activeElement?.tagName?.toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || document.activeElement.isContentEditable) return;
-
-        if (FEATURES.chapterKeys && readerUrlRegex.test(location.href)) {
-            if (e.key === 'ArrowRight' || e.code === 'Space') {
-                e.preventDefault();
-                document.querySelector('button[aria-label="Next chapter"], button[title="Next chapter"]')?.click();
-            } else if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                document.querySelector('button[aria-label="previous chapter"], button[title="Previous chapter"]')?.click();
-            } else if (e.key === '-') {
-                e.preventDefault();
-                document.querySelector('.rpage-zoom__btn[aria-label="Shrink image"]')?.click();
-            } else if (e.key === '+' || e.key === '=') {
-                e.preventDefault();
-                document.querySelector('.rpage-zoom__btn[aria-label="Enlarge image"]')?.click();
-            }
-            return;
-        }
-
-        if (FEATURES.bookmarkNav && isValidPage()) {
-            if (e.key === 'ArrowRight' || e.key === ' ') {
-                const next = document.querySelector('[data-cx-topnav] [data-nav="next"]');
-                if (next) { e.preventDefault(); next.click(); }
-            } else if (e.key === 'ArrowLeft') {
-                const prev = document.querySelector('[data-cx-topnav] [data-nav="prev"]');
-                if (prev) { e.preventDefault(); prev.click(); }
-            }
-        }
+    // Throttle MutationObserver work: coalesce bursts into one pass per frame.
+    let scheduled = false;
+    const mo = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        addHistoryButton();
+        buildTopPager();                              // re-syncs when current page changes
+        reorderCardMeta(document);
+        colorProgress(document);
+        if (stripAdScripts) stripAdScripts(document);
+        sweepAdNodes(document);
+      });
     });
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+
+    // Re-build pager on SPA URL changes (tab/page navigation without reload)
+    let lastUrl = location.href;
+    setInterval(() => {
+      if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        buildTopPager();
+      }
+    }, 300);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
 })();
